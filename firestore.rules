@@ -1,0 +1,168 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPhotoUrl(data) {
+      return !('photoURL' in data) || (
+        data.photoURL is string && data.photoURL.size() <= 1024
+      );
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == userId && data.uid == request.auth.uid && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && isValidPhotoUrl(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCaseNote(data, userId, caseId) {
+      return data.keys().hasAll(['ownerId', 'caseId', 'note', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'caseId', 'note', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.caseId is string && data.caseId.size() >= 1 && data.caseId.size() <= 128 && data.caseId == caseId && data.caseId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.note is string && data.note.size() <= 8000
+        && data.updatedAt is timestamp;
+    }
+
+    function isNormCoord(val) {
+      return (val is int || val is float) && val >= 0 && val <= 1;
+    }
+
+    function isValidRoiFields(data) {
+      return data.type == 'roi'
+        && data.keys().hasAll(['ownerId', 'caseId', 'type', 'label', 'note', 'x', 'y', 'w', 'h', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'caseId', 'type', 'label', 'note', 'x', 'y', 'w', 'h', 'createdAt'])
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && data.note is string && data.note.size() <= 1000
+        && isNormCoord(data.x) && isNormCoord(data.y)
+        && isNormCoord(data.w) && isNormCoord(data.h)
+        && data.w > 0 && data.h > 0;
+    }
+
+    function isValidMeasureFields(data) {
+      return data.type == 'measure'
+        && data.keys().hasAll(['ownerId', 'caseId', 'type', 'x1', 'y1', 'x2', 'y2', 'lengthMm', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'caseId', 'type', 'x1', 'y1', 'x2', 'y2', 'lengthMm', 'createdAt'])
+        && isNormCoord(data.x1) && isNormCoord(data.y1)
+        && isNormCoord(data.x2) && isNormCoord(data.y2)
+        && (data.lengthMm is int || data.lengthMm is float) && data.lengthMm >= 0 && data.lengthMm <= 1000;
+    }
+
+    function isValidAnnotation(data, userId) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.caseId is string && data.caseId.size() >= 1 && data.caseId.size() <= 128 && data.caseId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.type is string && (data.type == 'roi' || data.type == 'measure')
+        && data.createdAt is timestamp
+        && (isValidRoiFields(data) || isValidMeasureFields(data));
+    }
+
+    // Private User Profile (PII isolated strictly to owner)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Personal study notes per MRI case
+      match /caseNotes/{caseId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(caseId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(caseId)
+          && isValidCaseNote(incoming(), userId, caseId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(caseId)
+          && isValidCaseNote(incoming(), userId, caseId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().caseId == existing().caseId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(caseId);
+      }
+
+      // ROI bounding boxes & caliper measurements per user
+      match /annotations/{annotationId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(annotationId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(annotationId)
+          && isValidAnnotation(incoming(), userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(annotationId)
+          && isValidAnnotation(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().caseId == existing().caseId
+          && incoming().type == existing().type
+          && incoming().type == 'roi'
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'note']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(annotationId);
+      }
+    }
+  }
+}

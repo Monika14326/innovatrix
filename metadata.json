@@ -1,0 +1,6 @@
+{
+  "name": "AtlasMRI",
+  "description": "Interactive brain MRI review assistant and open dataset workbench for students building medical AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
